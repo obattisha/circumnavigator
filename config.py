@@ -8,11 +8,7 @@ import os
 RECORD_TIME_SECONDS = 44 * 3600 + 33 * 60 + 39   # 44h 33m 39s
 MIN_LONGITUDE_COVERAGE = 360.0                     # degrees
 
-# Guinness minimum distance: circumference of the Tropic of Cancer/Capricorn
-# (both at |23.4366°| latitude → 2π × 6371 × cos(23.4366°) ≈ 36,788 km).
-# Routes shorter than this are invalid under Guinness rules.
-# NOTE: HKG→YVR→FRA→HKG great-circle total is only ~27,500 km — this does
-# NOT qualify.  Enforce by default; pass --skip-min-distance to disable.
+# Modeled distance floor. Confirm current eligibility rules with Guinness.
 GUINNESS_MIN_DISTANCE_KM = 36_787.559
 
 # --------------------------------------------------------------------------- #
@@ -93,9 +89,10 @@ SUPPLEMENTAL_PAIRS: list[tuple[str, str]] = [
 
 # --------------------------------------------------------------------------- #
 # Six-continent world record
-# Current record: SYD → SCL → PTY → MAD → ALG → DXB → SYD  (56h 56m)
+# Team record: SYD → SCL → PTY → MAD → ALG → DXB → SYD  (56h 56m)
 # --------------------------------------------------------------------------- #
-SIX_CONTINENT_RECORD_SECONDS = 56 * 3600 + 56 * 60   # 204,960 s
+SIX_CONTINENT_RECORD_SECONDS = 58 * 3600 + 11 * 60
+SIX_CONTINENT_TEAM_SECONDS = 56 * 3600 + 56 * 60   # 204,960 s
 
 # --------------------------------------------------------------------------- #
 # Antipodal circumnavigation world record

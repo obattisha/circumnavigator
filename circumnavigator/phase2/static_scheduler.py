@@ -43,12 +43,13 @@ class ScheduledRoute:
     start_date: str           # YYYY-MM-DD of first leg departure
     total_elapsed_seconds: float = field(init=False)
     beats_record: bool = field(init=False)
+    record_seconds: int = RECORD_TIME_SECONDS
 
     def __post_init__(self) -> None:
         first = self.legs[0].departure_utc
         last  = self.legs[-1].arrival_utc
         self.total_elapsed_seconds = (last - first).total_seconds()
-        self.beats_record = self.total_elapsed_seconds < RECORD_TIME_SECONDS
+        self.beats_record = self.total_elapsed_seconds < self.record_seconds
 
     @property
     def elapsed_hms(self) -> str:
@@ -59,8 +60,10 @@ class ScheduledRoute:
 
     @property
     def vs_record(self) -> str:
-        diff = int(RECORD_TIME_SECONDS - self.total_elapsed_seconds)
-        sign = "-" if diff >= 0 else "+"
+        diff = int(self.record_seconds - self.total_elapsed_seconds)
+        if diff == 0:
+            return "equal to benchmark"
+        sign = "-" if diff > 0 else "+"
         diff = abs(diff)
         h, rem = divmod(diff, 3600)
         m, sec = divmod(rem, 60)

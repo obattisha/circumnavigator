@@ -6,7 +6,7 @@ Goal: Beat the Guinness World Record of 44h 33m 39s
 
 The search is UNIFIED: route geometry and real flight schedules are optimised
 simultaneously.  No pre-committed route list is passed to a scheduler — the
-priority-queue search finds the globally optimal (route, schedule) pair.
+search ranks the best schedule for each airport sequence in the supplied data.
 
 Flow:
   1. Build the long-haul airport graph from OpenFlights (fast, no API).
@@ -15,7 +15,7 @@ Flow:
      Supplemental pairs (Qatar Airways etc. missing from OpenFlights) are
      appended automatically.
   3. Fetch AirLabs schedule data for ALL those pairs (cached forever).
-  4. Run the time-space priority-queue search over the full schedule graph.
+  4. Run the time-space search over the full schedule graph.
      Connection waits are real, not assumed minimums.
 
 Usage examples:
@@ -59,7 +59,7 @@ def parse_args() -> argparse.Namespace:
                    help="Restrict search to routes starting at this airport.")
     p.add_argument("--max-legs", type=int, default=4,
                    help="Max legs per route (default 4).")
-    p.add_argument("--start-date", default="2026-04-07",
+    p.add_argument("--start-date", default=date.today().isoformat(),
                    help="First departure date to try (YYYY-MM-DD).")
     p.add_argument("--search-days", type=int, default=7,
                    help="Number of departure dates to try (default 7 = one week).")
@@ -70,14 +70,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--top", type=int, default=20,
                    help="Top results to display (default 20).")
     p.add_argument("--skip-min-distance", action="store_true", default=False,
-                   help=f"Skip Guinness min distance check ({GUINNESS_MIN_DISTANCE_KM:,.0f} km).")
+                   help=f"Skip modeled min distance check ({GUINNESS_MIN_DISTANCE_KM:,.0f} km).")
     p.add_argument("--min-route-distance", type=float, default=None,
                    help="Override minimum per-leg great-circle filter (km).")
     p.add_argument("--geometry-only", action="store_true", default=False,
                    help="Run Phase 1 geometry search only (no API calls).")
     p.add_argument("--six-continents", action="store_true", default=False,
                    help="Search for fastest trip visiting all six continents "
-                        "(record: 56h 56m, SYD→SCL→PTY→MAD→ALG→DXB→SYD).")
+                        "(individual record 58h 11m).")
+    p.add_argument("--team", action="store_true", help="Use the six-continent team benchmark")
     p.add_argument("--max-legs-6c", type=int, default=7,
                    help="Max legs for six-continent search (default 7).")
     p.add_argument("--budget-hours-6c", type=float, default=80.0,
@@ -90,9 +91,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--budget-hours-ap", type=float, default=75.0,
                    help="Prune budget for antipodal search (default 75h).")
     p.add_argument("--antipodal-tolerance", type=float, default=ANTIPODAL_TOLERANCE_DEG,
-                   help=f"Combined lat+lon tolerance for near-antipodal pairs "
+                   help=f"Independent lat/lon tolerance for near-antipodal pairs "
                         f"(default {ANTIPODAL_TOLERANCE_DEG}°).")
-    return p.parse_args()
+    p.add_argument("--buffer-minutes", type=int, default=0,
+                   help="Extra time above the country minimum at each connection")
+    p.add_argument("--schedule-csv", help="Use dated UTC flights instead of AirLabs")
+    args = p.parse_args()
+    if sum([args.geometry_only, args.antipodal, args.six_continents]) > 1 or (
+            args.geometry_only and args.schedule_csv):
+        p.error("Choose one search mode. Geometry-only takes no schedule.")
+    if args.buffer_minutes < 0 or args.max_wait_hours < 0 or args.search_days < 1 or args.top < 1:
+        p.error("Use nonnegative waits and buffer, positive search days and result count")
+    if args.team and not args.six_continents:
+        p.error("--team requires --six-continents")
+    return args
 
 
 # --------------------------------------------------------------------------- #
@@ -209,7 +221,7 @@ def run_unified(args) -> None:
             direction=direction,
             require_min_distance=not args.skip_min_distance,
             budget_hours=args.budget_hours,
-            max_wait_hours=args.max_wait_hours,
+            buffer_minutes=args.buffer_minutes, max_wait_hours=args.max_wait_hours,
             top_n=args.top * 2,
             verbose=True,
         )
@@ -277,12 +289,12 @@ def run_six_continents(args) -> None:
         airports=airports,
         start_dates=start_dates,
         max_legs=args.max_legs_6c,
-        budget_hours=args.budget_hours_6c,
-        max_wait_hours=args.max_wait_hours,
+        budget_hours=args.budget_hours_6c, team=args.team,
+        buffer_minutes=args.buffer_minutes, max_wait_hours=args.max_wait_hours,
         top_n=args.top * 2,
         verbose=True,
     )
-    print_six_continent_report(schedules, top_n=args.top)
+    print_six_continent_report(schedules, top_n=args.top, team=args.team)
 
 
 # --------------------------------------------------------------------------- #
@@ -400,7 +412,7 @@ def run_antipodal(args) -> None:
             direction=direction,
             require_min_distance=not args.skip_min_distance,
             budget_hours=args.budget_hours_ap,
-            max_wait_hours=args.max_wait_hours,
+            buffer_minutes=args.buffer_minutes, max_wait_hours=args.max_wait_hours,
             top_n=args.top * 2,
             verbose=True,
         )
@@ -425,9 +437,54 @@ def run_geometry_only(args) -> None:
 # Entry point
 # --------------------------------------------------------------------------- #
 
+def run_dated(args):
+    from circumnavigator.data.loader import load_airports
+    from circumnavigator.geometry.antipodal import build_antipodal_partners
+    from circumnavigator.phase2.timetable import load_csv
+    from circumnavigator.phase3 import reporter
+    from circumnavigator.search import antipodal, six_continents, time_space
+
+    airports = load_airports()
+    flights = load_csv(args.schedule_csv, airports)
+    base = date.fromisoformat(args.start_date)
+    common = dict(origins=[args.start] if args.start else sorted({d for d, _ in flights}),
+                  freq_map=flights, airports=airports,
+                  start_dates=[base + timedelta(days=i) for i in range(args.search_days)],
+                  buffer_minutes=args.buffer_minutes, max_wait_hours=args.max_wait_hours, top_n=args.top)
+    print(f"Dated schedule of {sum(map(len, flights.values()))} flights on {len(flights)} pairs")
+    if args.six_continents:
+        results = six_continents.search(**common, max_legs=args.max_legs_6c,
+                                        budget_hours=args.budget_hours_6c, team=args.team)
+        reporter.print_six_continent_report(results, args.top, team=args.team)
+    else:
+        if args.antipodal:
+            partners = build_antipodal_partners(airports, {k for pair in flights for k in pair},
+                                                 tolerance=args.antipodal_tolerance)
+            common.update(antipodal_partners=partners, max_legs=args.max_legs_ap,
+                          budget_hours=args.budget_hours_ap)
+            search = antipodal.search
+        else:
+            common.update(max_legs=args.max_legs, budget_hours=args.budget_hours)
+            search = time_space.search
+        directions = ["eastbound", "westbound"] if args.direction == "both" else [args.direction]
+        results = [r for direction in directions for r in
+                   search(**common, direction=direction, require_min_distance=not args.skip_min_distance)]
+        results.sort(key=lambda r: r.total_elapsed_seconds)
+        results = results[:args.top]
+        if args.antipodal:
+            reporter.print_antipodal_report(results, partners, airports, args.top)
+        else:
+            reporter.print_phase2_report(results, top_n=args.top)
+    reporter.save_results([], results)
+
+
 def main() -> None:
     args = parse_args()
-    if args.antipodal:
+    if args.skip_min_distance and not args.six_continents:
+        print("Exploratory search with distance floor disabled. Eligibility unverified.")
+    if args.schedule_csv:
+        run_dated(args)
+    elif args.antipodal:
         run_antipodal(args)
     elif args.six_continents:
         run_six_continents(args)

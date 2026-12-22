@@ -7,7 +7,7 @@ import os
 import sys
 
 from config import (
-    RECORD_TIME_SECONDS, SIX_CONTINENT_RECORD_SECONDS,
+    RECORD_TIME_SECONDS, SIX_CONTINENT_RECORD_SECONDS, SIX_CONTINENT_TEAM_SECONDS,
     ANTIPODAL_RECORD_SECONDS, RESULTS_FILE, OUTPUT_DIR,
 )
 from circumnavigator.phase1.enumerator import CandidateRoute
@@ -42,7 +42,7 @@ def print_phase1_report(
     for i, r in enumerate(candidates[:top_n], 1):
         route_str = " → ".join(r.airports)
         conn_h = r.estimated_elapsed_hours - r.estimated_flight_hours
-        flag = "  *** BEATS RECORD ***" if r.estimated_elapsed_hours < RECORD_H else ""
+        flag = "  *** BELOW TIME BENCHMARK ***" if r.estimated_elapsed_hours < RECORD_H else ""
         print(
             f"{i:>4}  {route_str:<42}  {r.num_legs:>4}  "
             f"{r.total_km:>9,.0f}km  "
@@ -99,7 +99,7 @@ def print_phase2_report(
         return
 
     for i, s in enumerate(schedules[:top_n], 1):
-        flag = "  *** BEATS RECORD ***" if s.beats_record else ""
+        flag = "  *** BELOW TIME BENCHMARK ***" if s.beats_record else ""
         route_str = " → ".join(s.candidate.airports)
         print(f"\n  [{i}] {route_str}{flag}")
         print(f"       Elapsed:  {s.elapsed_hms}  ({s.vs_record})")
@@ -129,13 +129,13 @@ def print_phase2_report(
 def print_six_continent_report(
     schedules: list[ScheduledRoute],
     top_n: int = 20,
+    team: bool = False,
 ) -> None:
-    record_s = SIX_CONTINENT_RECORD_SECONDS
-    record_h = record_s / 3600
+    record_s = SIX_CONTINENT_TEAM_SECONDS if team else SIX_CONTINENT_RECORD_SECONDS
     print(f"\n{'='*80}")
     print(f"  SIX-CONTINENT WORLD TRIP  (top {top_n} of {len(schedules)} valid)")
-    print(f"  Record to beat: {record_h:.2f}h  (56h 56m 00s)")
-    print(f"  Route: SYD → SCL → PTY → MAD → ALG → DXB → SYD")
+    category = "Team" if team else "Individual"
+    print(f"  {category} benchmark {record_s // 3600}h {record_s // 60 % 60}m")
     print(f"{'='*80}\n")
 
     if not schedules:
@@ -143,14 +143,8 @@ def print_six_continent_report(
         return
 
     for i, s in enumerate(schedules[:top_n], 1):
-        diff = int(record_s - s.total_elapsed_seconds)
-        sign = "-" if diff >= 0 else "+"
-        abs_diff = abs(diff)
-        dh, dr = divmod(abs_diff, 3600)
-        dm, ds = divmod(dr, 60)
-        label = "faster" if sign == "-" else "slower"
-        vs_str = f"({sign}{dh}h {dm:02d}m {ds:02d}s {label})"
-        flag = "  *** BEATS RECORD ***" if diff >= 0 else ""
+        vs_str = f"({s.vs_record})"
+        flag = "  *** BELOW TIME BENCHMARK ***" if s.beats_record else ""
 
         route_str = " → ".join(s.candidate.airports)
         print(f"\n  [{i}] {route_str}{flag}")
@@ -197,15 +191,8 @@ def print_antipodal_report(
         return
 
     for i, s in enumerate(schedules[:top_n], 1):
-        diff = int(record_s - s.total_elapsed_seconds)
-        sign = "-" if diff >= 0 else "+"
-        abs_diff = abs(diff)
-        dh, dr = divmod(abs_diff, 3600)
-        dm, ds = divmod(dr, 60)
-        label = "faster" if sign == "-" else "slower"
-        vs_str = f"({sign}{dh}h {dm:02d}m {ds:02d}s {label})"
-        beats = diff >= 0
-        flag = "  *** BEATS RECORD ***" if beats else ""
+        vs_str = f"({s.vs_record})"
+        flag = "  *** BELOW TIME BENCHMARK ***" if s.beats_record else ""
 
         route_str = " → ".join(s.candidate.airports)
         print(f"\n  [{i}] {route_str}{flag}")
@@ -272,6 +259,9 @@ def save_results(
                 "total_elapsed_seconds": s.total_elapsed_seconds,
                 "elapsed_hms": s.elapsed_hms,
                 "beats_record": s.beats_record,
+                "benchmark_seconds": s.record_seconds,
+                "distance_km": round(s.candidate.total_km, 2),
+                "direction": s.candidate.direction,
                 "legs": [
                     {
                         "origin": leg.origin,

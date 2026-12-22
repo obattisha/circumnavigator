@@ -11,7 +11,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, time
 from typing import Optional
 
 import httpx
@@ -34,6 +34,7 @@ class FlightFrequency:
     duration_min: int         # block time in minutes
     days: frozenset[int]      # Python weekdays this flight operates (Mon=0)
     overnight: bool           # arrival is next calendar day after departure
+    departure_date: date | None = None  # None for recurring weekly service
 
     def operates_on(self, weekday: int) -> bool:
         return weekday in self.days

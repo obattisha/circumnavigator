@@ -1,41 +1,42 @@
 # Circumnavigator
 
-A Python optimizer for finding the fastest commercially-flown route around the world, targeting three Guinness World Records:
+Find the fastest scheduled trip for each distinct airport sequence. Compare against the public Guinness listings for [scheduled flights](https://www.guinnessworldrecords.com/world-records/63169-fastest-circumnavigation-on-scheduled-flights) (44h 33m 39s), [approximate antipodes](https://www.guinnessworldrecords.com/world-records/63167-fastest-circumnavigation-by-scheduled-flights-through-approx-antipodal-points) (52h 34m), or six continents [solo](https://www.guinnessworldrecords.com/world-records/fastest-circumnavigation-by-scheduled-flights-visiting-six-continents-) (58h 11m) and [team](https://www.guinnessworldrecords.com/world-records/504805-fastest-circumnavigation-by-scheduled-flights-visiting-six-continents-team) (56h 56m).
 
-1. **Fastest circumnavigation by scheduled commercial flights** — current record: 44h 33m 39s (HKG → YVR → FRA → HKG, Nov 2024)
-2. **Fastest journey visiting all six inhabited continents** — current record: 56h 56m 00s (SYD → SCL → PTY → MAD → ALG → DXB → SYD)
-3. **Fastest circumnavigation through two antipodal points** — current record: 52h 34m 00s (PVG → AKL → EZE → AMS → PVG, Jan 2018, Andrew Fisher)
+### Search a dated timetable
 
----
+Install requirements, then provide a CSV of scheduled nonstops with explicit UTC timestamps, minute precision and block times under 24 hours. Each row operates once. Include onward flights beyond the final start date. OpenFlights airport metadata downloads on first use. This mode skips the route prefilter and AirLabs.
 
-## How it works
+```csv
+origin,destination,flight,departure_utc,arrival_utc
+SFO,DOH,QR738,2026-12-28T23:50Z,2026-12-29T15:10Z
+DOH,SYD,VA4,2026-12-29T17:15Z,2026-12-30T07:20Z
+SYD,SFO,QF73,2026-12-30T10:25Z,2026-12-30T23:55Z
+```
 
-### Circumnavigation search
+```bash
+python main.py --schedule-csv flights.csv --start-date 2026-12-28 --direction both
+python main.py --schedule-csv flights.csv --start-date 2026-12-28 --antipodal --direction both --buffer-minutes 30
+python main.py --schedule-csv flights.csv --start-date 2026-12-28 --six-continents
+python -m unittest
+```
 
-**Phase 1 — Geometry filter**
-Loads the OpenFlights airport and route graph (~7,000 airports, ~67,000 nonstop routes) and runs a depth-first search to enumerate every route that:
-- Covers at least 360° of longitude (Guinness rule)
-- Exceeds the minimum great-circle distance (~36,788 km, equivalent to the Tropic of Cancer circumference)
-- Flies consistently eastbound or westbound
+The three example rows give a 48h 05m loop in the first command. The other modes need a larger file. Each dated run overwrites `output/results.json`. Add `--team` to compare a six-continent trip with the team time.
 
-This produces ~96,000 candidate route geometries without any API calls.
+### What the optimizer guarantees
 
-**Phase 2 — Schedule search**
-For every (departure, arrival) airport pair identified in Phase 1, schedule data is fetched from the [AirLabs Routes API](https://airlabs.co) and cached permanently to disk. A time-space priority-queue search (Dijkstra-style) then finds the globally optimal (route, date) combination using real flight departure times, arrival times, and minimum connection times per country.
+Within the input timetable, it searches simple cycles returning to the same airport with no intermediate airport repeated. Every UTC departure on a requested start date is eligible. Elapsed time runs from first scheduled departure to last scheduled arrival. At each stop the allowed wait runs from the country minimum plus `--buffer-minutes` to the country minimum plus `--max-wait-hours` converted to minutes.
 
-**Antipodal circumnavigation search**
-A third search mode targets the Guinness record for fastest circumnavigation passing through two near-antipodal airports. Rules: full 360° longitude coverage in one direction, ≥36,788 km minimum distance, must cross the equator, must land and change planes at two airports forming a near-antipodal pair (independent ≤5° tolerance per dimension: `|lat1 + lat2| ≤ 5°` AND circular longitude gap ≤ 5°). The search is identical to the standard circumnavigation Dijkstra but carries one additional state bit (`ap_pair_met`) that gates the closing leg. Antipodal pairs are computed at runtime from the flight graph with `O(n²)` geometry.
+For each airport sequence the solver keeps the latest start for each distinct arrival instant. All onward options are identical at that instant. It indexes departures by time and computes optimistic flight time and distance bounds back to the origin for each remaining leg count. These bounds can discard a branch without losing a faster solution. Worst-case runtime still grows exponentially with leg count.
 
-**Six-continent search**
-A separate search mode that finds the fastest trip visiting all six inhabited continents (Africa, Asia, Europe, North America, Oceania, South America) and returning to the origin. The search:
-- Tracks which continents have been visited in the heap state
-- Prunes branches where remaining legs cannot cover unvisited continents
-- Uses a curated set of ~380 inter-continental route pairs as the search graph
-- No longitude or distance requirements — any direction, any path
+- Standard loops require at least three legs, consistent longitude direction, 360° coverage and a modeled 36,787.559 km floor. Use `--skip-min-distance` for exploratory searches.
+- Antipodal loops also require airports in both hemispheres and a pair within the latitude and longitude tolerances independently (5° each).
+- Six-continent loops use the country mapping in config.py, with no direction or distance restriction. Same-continent connections are allowed.
 
----
+Results depend on timetable coverage and the selected limits. Without a CSV the program uses a subset of route pairs and cached weekly AirLabs frequencies, which may be stale. The JSON field `beats_record` compares scheduled time only. Obtain current written rules before booking, including distance, antipodes, plane changes, timing and evidence. Verify operating dates, ticket availability, transit rights and actual airline connection minima separately.
 
-## Results (April 2026 schedules)
+## Historical results from April 2026
+
+These figures predate the search rewrite and use the team benchmark for six continents. Treat the timing and delay discussion as historical hypotheses.
 
 ### Circumnavigation (FAI/Guinness)
 
@@ -180,7 +181,7 @@ QR920 routinely departs DOH 20–40 minutes late due to standard slot and pushba
 pip install httpx
 ```
 
-No API key is required to run Phase 1 (geometry only). For the full schedule search you need a free AirLabs API key:
+No API key is required to run Phase 1 (geometry only). For weekly schedule searches without a CSV, set an AirLabs API key:
 
 ```bash
 export AIRLABS_API_KEY=your_key_here
@@ -224,7 +225,7 @@ python3 main.py --antipodal --direction both --start-date 2026-12-01 --search-da
 |------|---------|-------------|
 | `--direction` | `eastbound` | `eastbound`, `westbound`, or `both` |
 | `--max-legs` | `4` | Max flight legs per route |
-| `--start-date` | `2026-04-07` | First departure date to try |
+| `--start-date` | today | First UTC departure date to try |
 | `--search-days` | `7` | Number of consecutive dates to search |
 | `--budget-hours` | `89` | Prune routes exceeding this time (2× record) |
 | `--max-wait-hours` | `24` | Max connection wait before giving up |
@@ -251,14 +252,16 @@ circumnavigator/
 │   ├── phase1/
 │   │   └── enumerator.py            # DFS route geometry search
 │   ├── phase2/
+│   │   ├── timetable.py             # Dated import and time index
 │   │   ├── airlabs_client.py        # AirLabs API + disk cache
 │   │   └── static_scheduler.py      # ScheduledRoute / ScheduledLeg dataclasses
 │   ├── geometry/
 │   │   ├── antipodal.py             # Near-antipodal pair detection + build_antipodal_partners()
 │   ├── search/
-│   │   ├── time_space.py            # Circumnavigation Dijkstra search
-│   │   ├── six_continents.py        # Six-continent Dijkstra search
-│   │   └── antipodal.py             # Antipodal circumnavigation search (time_space + ap_pair_met bit)
+│   │   ├── engine.py                # Shared bounded search
+│   │   ├── time_space.py            # Standard search interface
+│   │   ├── six_continents.py        # Six-continent search interface
+│   │   └── antipodal.py             # Antipodal search interface
 │   └── phase3/
 │       └── reporter.py              # Formatted output + JSON persistence
 └── data/                            # Auto-downloaded OpenFlights files (gitignored)
