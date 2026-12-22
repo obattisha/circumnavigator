@@ -45,6 +45,18 @@ class AirLabsTests(TestCase):
         self.row = dict(dep_iata="AAA", arr_iata="BBB", dep_time_utc="01:00",
                         arr_time_utc="02:00", days=["mon"], duration=60)
 
+    def test_local_departure_weekdays_become_utc(self):
+        for local, utc, zone, expected in [
+            ("18:15", "02:15", "America/Los_Angeles", 1),
+            ("00:25", "16:25", "Asia/Shanghai", 6),
+            ("20:55", "07:55", "Pacific/Auckland", 0),
+            ("01:00", "12:00", "Pacific/Auckland", 6),
+        ]:
+            with self.subTest(zone=zone, local=local):
+                raw = dict(self.row, dep_time=local, dep_time_utc=utc)
+                flight, = api.parse_frequencies([raw], {"AAA": Mock(tz=zone)})
+                self.assertEqual(flight.days, {expected})
+
     def response(self, payload):
         response = Mock()
         response.json.return_value = payload

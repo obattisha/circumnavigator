@@ -8,7 +8,8 @@ import sys
 import tempfile
 from time import time as now
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional
 
 import httpx
@@ -104,7 +105,26 @@ def _parse_time(s: str) -> time:
     return time(int(h), int(m))
 
 
-def parse_frequencies(raw: list[dict]) -> list[FlightFrequency]:
+def _utc_day_shift(row, dep_utc, airports):
+    """AirLabs days refer to local departures. Resolve midnight and date-line shifts."""
+    if not row.get("dep_time"):
+        return 0
+    local = _parse_time(row["dep_time"])
+    delta = (local.hour - dep_utc.hour) * 60 + local.minute - dep_utc.minute
+    # Local minus UTC clock difference = UTC offset + 24h * UTC date shift.
+    # A reference offset disambiguates UTC+13 from UTC-11 even across DST.
+    airport = (airports or {}).get(row["dep_iata"])
+    zone = getattr(airport, "tz", None)
+    if zone:
+        try:
+            offset = datetime(date.today().year, 1, 1, tzinfo=ZoneInfo(zone)).utcoffset()
+            return round((delta - offset.total_seconds() / 60) / 1440)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return round(delta / 1440)
+
+
+def parse_frequencies(raw: list[dict], airports=None) -> list[FlightFrequency]:
     """Convert raw AirLabs route records into FlightFrequency objects."""
     result: list[FlightFrequency] = []
     for r in raw:
@@ -115,7 +135,8 @@ def parse_frequencies(raw: list[dict]) -> list[FlightFrequency]:
             if duration <= 0:
                 continue   # skip placeholder/bad records with no block time
             raw_days = r.get("days") or []
-            days = frozenset(_DAY_MAP[d] for d in raw_days if d in _DAY_MAP)
+            shift = _utc_day_shift(r, dep_utc, airports)
+            days = frozenset((_DAY_MAP[d] + shift) % 7 for d in raw_days if d in _DAY_MAP)
             if not days:
                 continue  # Unknown operating days cannot support a connection.
             # Overnight: arrival clock-time is earlier than departure
@@ -141,6 +162,7 @@ def parse_frequencies(raw: list[dict]) -> list[FlightFrequency]:
 def prefetch_all_pairs(
     pairs: list[tuple[str, str]],
     verbose: bool = True,
+    airports=None,
 ) -> dict[tuple[str, str], list[FlightFrequency]]:
     """Fetch (and cache) routes for every (dep, arr) pair.
 
@@ -155,7 +177,7 @@ def prefetch_all_pairs(
         if raw is None:
             need_fetch.append(pair)
         else:
-            result[pair] = parse_frequencies(raw)
+            result[pair] = parse_frequencies(raw, airports)
     if need_fetch and not AIRLABS_API_KEY:
         raise RuntimeError("Uncached pairs require AIRLABS_API_KEY or --schedule-csv")
     cached_count = len(pairs) - len(need_fetch)
@@ -173,7 +195,7 @@ def prefetch_all_pairs(
             print(f"  [{i}/{len(need_fetch)}] Fetching {dep}→{arr} ...", file=sys.stderr)
         try:
             raw = fetch_routes(dep, arr)
-            result[(dep, arr)] = parse_frequencies(raw)
+            result[(dep, arr)] = parse_frequencies(raw, airports)
             consecutive = 0
         except RuntimeError as e:
             failures += 1

@@ -186,7 +186,7 @@ def run_unified(args) -> None:
           f"({len(SUPPLEMENTAL_PAIRS)} supplemental).", file=sys.stderr)
 
     # Fetch AirLabs schedule data for all pairs (paginated and cached).
-    freq_map = prefetch_all_pairs(pairs, verbose=True)
+    freq_map = prefetch_all_pairs(pairs, verbose=True, airports=airports)
 
     # Determine which airports to start from.
     if args.start:
@@ -260,7 +260,7 @@ def run_six_continents(args) -> None:
         _add(d, a)
 
     print(f"Six-continent pairs: {len(pairs)} to fetch/load.", file=sys.stderr)
-    freq_map = prefetch_all_pairs(pairs, verbose=True)
+    freq_map = prefetch_all_pairs(pairs, verbose=True, airports=airports)
 
     # Origins: every airport in the freq_map that has outbound flights and a
     # known continent.  If --start is given, restrict to that airport.
@@ -379,7 +379,7 @@ def run_antipodal(args) -> None:
 
     print(f"\nFetching schedule data for {len(fetch_pairs)} route pairs ...",
           file=sys.stderr)
-    freq_map = prefetch_all_pairs(fetch_pairs, verbose=True)
+    freq_map = prefetch_all_pairs(fetch_pairs, verbose=True, airports=airports)
 
     # Origins: every airport in the freq_map that has outbound flights.
     if args.start:
@@ -480,6 +480,8 @@ def run_dated(args):
 
 def main() -> None:
     args = parse_args()
+    if not args.schedule_csv and not args.geometry_only:
+        print("AirLabs weekly projections. Verify each flight on its exact date before relying on a result.")
     if args.skip_min_distance and not args.six_continents:
         print("Exploratory search with distance floor disabled. Eligibility unverified.")
     if args.schedule_csv:
