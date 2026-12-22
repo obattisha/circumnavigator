@@ -1,15 +1,12 @@
-"""AirLabs Routes API client with permanent disk cache.
-
-One API call per (dep_iata, arr_iata) pair — cached forever since airline
-schedules are semi-static.  The cache is the source of truth for the static
-scheduler; no further network calls are made at schedule-compute time.
-"""
+"""AirLabs weekly route frequencies with paginated, expiring disk cache."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
+import tempfile
+from time import time as now
 from dataclasses import dataclass
 from datetime import date, time
 from typing import Optional
@@ -41,44 +38,64 @@ class FlightFrequency:
 
 
 def _cache_path(dep: str, arr: str) -> str:
-    return os.path.join(API_CACHE_DIR, f"airlabs_{dep}_{arr}.json")
+    return os.path.join(API_CACHE_DIR, f"airlabs_v2_{dep}_{arr}.json")
 
 
 def _load_cache(dep: str, arr: str) -> Optional[list[dict]]:
     p = _cache_path(dep, arr)
-    if os.path.exists(p):
+    try:
+        age = now() - os.path.getmtime(p)
         with open(p, encoding="utf-8") as f:
-            return json.load(f)
+            rows = json.load(f)
+        if isinstance(rows, list) and age < (86400 if rows else 3600):
+            return rows
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
     return None
 
 
 def _save_cache(dep: str, arr: str, data: list[dict]) -> None:
     os.makedirs(API_CACHE_DIR, exist_ok=True)
-    with open(_cache_path(dep, arr), "w", encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(mode="w", dir=API_CACHE_DIR, delete=False) as f:
         json.dump(data, f)
+    os.replace(f.name, _cache_path(dep, arr))
 
 
 def fetch_routes(dep: str, arr: str) -> list[dict]:
-    """Fetch raw route records from AirLabs (or disk cache)."""
+    """Cache only complete responses. Never include the API key in errors."""
     cached = _load_cache(dep, arr)
     if cached is not None:
         return cached
-
     if not AIRLABS_API_KEY:
-        raise RuntimeError(
-            "AIRLABS_API_KEY environment variable not set.\n"
-            "Sign up free at https://airlabs.co and export your key."
-        )
-
-    resp = httpx.get(
-        AIRLABS_ROUTES_URL,
-        params={"dep_iata": dep, "arr_iata": arr, "api_key": AIRLABS_API_KEY},
-        timeout=30,
-    )
-    resp.raise_for_status()
-    data = resp.json().get("response", [])
-    _save_cache(dep, arr, data)
-    return data
+        raise RuntimeError("Set AIRLABS_API_KEY or use --schedule-csv.")
+    rows = []
+    seen = set()
+    while True:
+        try:
+            response = httpx.get(
+                AIRLABS_ROUTES_URL, timeout=30,
+                params={"dep_iata": dep, "arr_iata": arr, "api_key": AIRLABS_API_KEY,
+                        "offset": len(rows)},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(f"AirLabs request failed ({type(exc).__name__})") from None
+        page = payload.get("response") if isinstance(payload, dict) else None
+        if not isinstance(page, list) or payload.get("error"):
+            raise RuntimeError("AirLabs rejected the request or returned invalid data")
+        more = payload.get("request", {}).get("has_more", False)
+        signature = json.dumps(page, sort_keys=True)
+        if signature in seen or (more and not page):
+            raise RuntimeError("AirLabs pagination stalled")
+        seen.add(signature)
+        rows.extend(page)
+        if not more:
+            break
+    if rows and not parse_frequencies(rows):
+        raise RuntimeError("No usable AirLabs times or weekdays. Check API plan and fields.")
+    _save_cache(dep, arr, rows)
+    return rows
 
 
 def _parse_time(s: str) -> time:
@@ -100,8 +117,7 @@ def parse_frequencies(raw: list[dict]) -> list[FlightFrequency]:
             raw_days = r.get("days") or []
             days = frozenset(_DAY_MAP[d] for d in raw_days if d in _DAY_MAP)
             if not days:
-                # No day info — assume daily
-                days = frozenset(range(7))
+                continue  # Unknown operating days cannot support a connection.
             # Overnight: arrival clock-time is earlier than departure
             overnight = arr_utc < dep_utc
             result.append(FlightFrequency(
@@ -129,10 +145,19 @@ def prefetch_all_pairs(
     """Fetch (and cache) routes for every (dep, arr) pair.
 
     Returns dict mapping (dep, arr) → list of FlightFrequency.
-    Pairs already on disk are loaded without hitting the network.
+    Unexpired pairs on disk are loaded without hitting the network.
     """
+    pairs = list(dict.fromkeys(pairs))
     result: dict[tuple[str, str], list[FlightFrequency]] = {}
-    need_fetch = [(d, a) for d, a in pairs if _load_cache(d, a) is None]
+    need_fetch = []
+    for pair in pairs:
+        raw = _load_cache(*pair)
+        if raw is None:
+            need_fetch.append(pair)
+        else:
+            result[pair] = parse_frequencies(raw)
+    if need_fetch and not AIRLABS_API_KEY:
+        raise RuntimeError("Uncached pairs require AIRLABS_API_KEY or --schedule-csv")
     cached_count = len(pairs) - len(need_fetch)
 
     if verbose:
@@ -142,20 +167,25 @@ def prefetch_all_pairs(
             file=sys.stderr,
         )
 
+    failures = consecutive = 0
     for i, (dep, arr) in enumerate(need_fetch, 1):
         if verbose:
             print(f"  [{i}/{len(need_fetch)}] Fetching {dep}→{arr} ...", file=sys.stderr)
         try:
             raw = fetch_routes(dep, arr)
             result[(dep, arr)] = parse_frequencies(raw)
-        except Exception as e:
+            consecutive = 0
+        except RuntimeError as e:
+            failures += 1
+            consecutive += 1
+            if consecutive >= 3:
+                raise RuntimeError("Three consecutive AirLabs requests failed. Check credentials and quota.") from e
             print(f"  WARNING: {dep}→{arr} failed: {e}", file=sys.stderr)
             result[(dep, arr)] = []
 
-    # Load all cached pairs
-    for dep, arr in pairs:
-        if (dep, arr) not in result:
-            raw = _load_cache(dep, arr) or []
-            result[(dep, arr)] = parse_frequencies(raw)
-
+    if verbose:
+        print(f"AirLabs: {sum(bool(v) for v in result.values())}/{len(pairs)} pairs "
+              f"with usable frequencies, {failures} requests failed.", file=sys.stderr)
+    if failures and not any(result.values()):
+        raise RuntimeError("AirLabs returned no usable schedules and requests failed.")
     return result

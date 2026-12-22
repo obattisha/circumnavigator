@@ -2,6 +2,21 @@
 
 Find the fastest scheduled trip for each distinct airport sequence. Compare against the public Guinness listings for [scheduled flights](https://www.guinnessworldrecords.com/world-records/63169-fastest-circumnavigation-on-scheduled-flights) (44h 33m 39s), [approximate antipodes](https://www.guinnessworldrecords.com/world-records/63167-fastest-circumnavigation-by-scheduled-flights-through-approx-antipodal-points) (52h 34m), or six continents [solo](https://www.guinnessworldrecords.com/world-records/fastest-circumnavigation-by-scheduled-flights-visiting-six-continents-) (58h 11m) and [team](https://www.guinnessworldrecords.com/world-records/504805-fastest-circumnavigation-by-scheduled-flights-visiting-six-continents-team) (56h 56m).
 
+### Collect and audit public schedules
+
+Run from the repository root after installing the requirements. Start with a small audit of past itineraries. Omit `--controls-only` to include all configured pairs and the extra links in `additional_pairs.txt` (578 pairs total). Add another file of AAA-BBB lines with `--pairs FILE`.
+
+```bash
+python collect.py --start 2026-12-27 --days 15 --controls-only
+python collect.py --start 2026-12-27 --days 15
+python main.py --schedule-csv output/flightsfrom/schedules.csv --start-date 2026-12-27 --search-days 11 --direction both --max-legs 5
+python collect.py --start 2026-12-27 --days 90 --controls-only --source flightmapper
+```
+
+Choose dates that match the source. FlightsFrom supplies the dates visible on each public route page, often just one week. The date filter cannot retrieve other weeks. FlightMapper outputs **projections** from recurring weekdays and effective dates. Open-ended services may be stale. The parser excludes codeshares labeled as such and schedules without an effective start. Keep the sources separate and check operating dates with the airline.
+
+Each source directory contains `schedules.csv` and `coverage.csv`. Check the latter for actual UTC departure dates per pair, missing links, failed pages, rejected rows and source URLs. Local clocks and block time must agree after conversion. A missing row gives no proof of cancellation. All pairs being present does not guarantee feasible connections. Allow several extra days of onward departures after the last start date. Pages are cached for 24 hours. Use `--offline` to reprocess saved pages without fetching them. Stop on provider refusal and respect provider terms. These public snapshots serve as diagnostics. For systematic coverage use a licensed dated schedule export.
+
 ### Search a dated timetable
 
 Install requirements, then provide a CSV of scheduled nonstops with explicit UTC timestamps, minute precision and block times under 24 hours. Each row operates once. Include onward flights beyond the final start date. OpenFlights airport metadata downloads on first use. This mode skips the route prefilter and AirLabs.
@@ -187,7 +202,7 @@ No API key is required to run Phase 1 (geometry only). For weekly schedule searc
 export AIRLABS_API_KEY=your_key_here
 ```
 
-Sign up free at [airlabs.co](https://airlabs.co). The free tier is sufficient — all results are cached permanently after the first fetch.
+Check [AirLabs plan coverage](https://airlabs.co/docs/routes) for UTC times, durations and operating weekdays. Pagination can consume several calls per airport pair. The v2 cache ignores legacy first-page files, refreshes positive responses after 24 hours and empty ones after one hour. Failed pages are never saved.
 
 ---
 

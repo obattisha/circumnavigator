@@ -14,7 +14,7 @@ Flow:
      identifies every (dep, arr) pair that could appear in a valid route.
      Supplemental pairs (Qatar Airways etc. missing from OpenFlights) are
      appended automatically.
-  3. Fetch AirLabs schedule data for ALL those pairs (cached forever).
+  3. Fetch AirLabs schedule data for ALL those pairs (paginated and cached).
   4. Run the time-space search over the full schedule graph.
      Connection waits are real, not assumed minimums.
 
@@ -185,7 +185,7 @@ def run_unified(args) -> None:
     print(f"\nCollected {len(pairs)} unique route pairs "
           f"({len(SUPPLEMENTAL_PAIRS)} supplemental).", file=sys.stderr)
 
-    # Fetch AirLabs schedule data for all pairs (cached permanently).
+    # Fetch AirLabs schedule data for all pairs (paginated and cached).
     freq_map = prefetch_all_pairs(pairs, verbose=True)
 
     # Determine which airports to start from.
